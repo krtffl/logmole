@@ -1,0 +1,39 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "file=\"$CLAUDE_TOOL_ARG_FILE_PATH\"; if [ -n \"$file\" ] && echo \"$file\" | grep -q '\\.rs$'; then rustfmt --edition 2024 \"$file\" 2>/dev/null; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "file=\"$CLAUDE_TOOL_ARG_FILE_PATH\"; if [ -n \"$file\" ]; then case \"$file\" in Cargo.lock|*/Cargo.lock) echo 'BLOCK: Do not edit Cargo.lock directly. Use cargo commands.' >&2; exit 2;; .env*|*/.env*) echo 'BLOCK: Do not edit .env files directly.' >&2; exit 2;; esac; fi",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "notify-send 'Claude Code' 'Needs attention' 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
+  }
+}

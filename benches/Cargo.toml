@@ -1,0 +1,13 @@
+[package]
+name = "logmole-benches"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bench]]
+name = "parsing"
+harness = false
+
+[dependencies]
+logmole-core = { path = "../logmole-core" }
+criterion = "0.8"

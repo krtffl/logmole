@@ -1,0 +1,20 @@
+[package]
+name = "logmole-core"
+description = "Format-agnostic log parsing library with anomaly detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nom = "8.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+regex = { workspace = true }
+thiserror = { workspace = true }
+hdrhistogram = "7"
+toml = "0.8"
+
+[dev-dependencies]
+proptest = "1"
