@@ -26,7 +26,7 @@ pub struct LogRecord<'a> {
 }
 
 /// Log severity level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     Trace,
     Debug,

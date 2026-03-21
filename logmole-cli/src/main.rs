@@ -332,9 +332,19 @@ fn process_source<W: Write>(
         "processing"
     );
 
+    // Initialize analysis pipeline
+    let mut drain = logmole_core::analysis::DrainTree::default_params();
+    let mut freq = logmole_core::analysis::FrequencyTracker::new(300); // 5-min buckets
+    let mut percentiles = logmole_core::analysis::PercentileTracker::new();
+    let mut anomaly_detector = logmole_core::analysis::AnomalyDetector::default_params();
+    anomaly_detector.set_estimated_total(total_lines);
+
+    let run_anomaly = !cli.no_anomaly && total_lines >= 100;
+
     let mut parsed_count = 0u64;
     let mut failed_count = 0u64;
     let mut matched = false;
+    let mut anomaly_count = 0u64;
 
     let limit = if cli.limit > 0 {
         cli.limit as usize
@@ -342,15 +352,18 @@ fn process_source<W: Write>(
         usize::MAX
     };
 
+    // Running error rate for anomaly detection (per 5-min bucket)
+    let mut bucket_total = 0u64;
+    let mut bucket_errors = 0u64;
+    let mut current_bucket: Option<i64> = None;
+
     for (i, line) in lines.iter().enumerate().take(limit) {
         let line_number = i as u64 + 1;
 
-        // Skip empty lines
         if line.trim().is_empty() {
             continue;
         }
 
-        // Parse
         match ctx.registry.parse_line(line, format, line_number) {
             Ok(record) => {
                 parsed_count += 1;
@@ -369,12 +382,56 @@ fn process_source<W: Write>(
                     continue;
                 }
 
-                // TODO: Feed to anomaly detection — Week 4
+                // Feed to analysis pipeline
+                let template_id = record.message.map(|msg| drain.process(msg)).unwrap_or(0);
 
-                // Output
+                freq.record(template_id, record.level, record.timestamp);
+                percentiles.record_from(&record);
+
+                // Compute running error rate for current bucket
+                let is_error = record
+                    .level
+                    .is_some_and(|l| l >= logmole_core::record::Level::Warn);
+                let error_rate = if let Some(ts) = record.timestamp {
+                    let bucket = ts.timestamp() / 300;
+                    if current_bucket != Some(bucket) {
+                        // New bucket — reset counters
+                        bucket_total = 0;
+                        bucket_errors = 0;
+                        current_bucket = Some(bucket);
+                    }
+                    bucket_total += 1;
+                    if is_error {
+                        bucket_errors += 1;
+                    }
+                    Some(bucket_errors as f64 / bucket_total as f64)
+                } else {
+                    None
+                };
+
+                // Anomaly detection
+                let anomaly_result = if run_anomaly {
+                    anomaly_detector.process(template_id, is_error, error_rate)
+                } else {
+                    logmole_core::analysis::AnomalyResult::normal()
+                };
+
+                if anomaly_result.is_anomalous(cli.anomaly_threshold) {
+                    anomaly_count += 1;
+                }
+
+                // Output (with anomaly marker for human format)
                 match ctx.out_format {
-                    OutputFormat::Human => output::write_human(out, &record)?,
-                    OutputFormat::Json => output::write_json(out, &record)?,
+                    OutputFormat::Human => {
+                        if anomaly_result.is_anomalous(cli.anomaly_threshold) {
+                            output::write_anomaly_human(out, &record, &anomaly_result)?;
+                        } else {
+                            output::write_human(out, &record)?;
+                        }
+                    }
+                    OutputFormat::Json => {
+                        output::write_json_with_anomaly(out, &record, &anomaly_result)?;
+                    }
                     OutputFormat::Csv => output::write_csv(out, &record)?,
                 }
 
@@ -400,8 +457,15 @@ fn process_source<W: Write>(
             format,
             elapsed: start.elapsed(),
         };
-        // Summary goes to stderr so it doesn't pollute piped output
         output::write_summary(&mut io::stderr(), &stats)?;
+        output::write_analysis_summary(
+            &mut io::stderr(),
+            &drain,
+            &freq,
+            &percentiles,
+            anomaly_count,
+            cli.top,
+        )?;
     }
 
     if failed_count > 0 && !cli.quiet {
