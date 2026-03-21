@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords = ["log", "parser", "anomaly-detection", "cli", "observability"]
+categories = ["command-line-utilities", "parsing", "text-processing"]
 
 [[bin]]
 name = "logmole"
