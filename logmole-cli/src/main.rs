@@ -147,6 +147,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         }
     });
 
+    // Compile query filter
+    let query_filter = cli
+        .r#where
+        .as_deref()
+        .map(logmole_core::query::compile_query)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Parse time filters
+    let time_filter = parse_time_filter(cli)?;
+
     // Resolve input sources
     let inputs = input::resolve_inputs(&cli.files)?;
 
@@ -162,11 +173,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         output::write_csv_header(&mut out)?;
     }
 
-    let registry = ParserRegistry::new();
+    let ctx = ProcessContext {
+        registry: &ParserRegistry::new(),
+        forced_format,
+        out_format: &out_format,
+        query_filter: query_filter.as_ref(),
+        time_filter: time_filter.as_ref(),
+    };
     let mut any_success = false;
 
     for source in &inputs {
-        match process_source(cli, source, &registry, forced_format, &out_format, &mut out) {
+        match process_source(cli, source, &ctx, &mut out) {
             Ok(true) => any_success = true,
             Ok(false) => {} // No matches in this file
             Err(e) => {
@@ -185,12 +202,97 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// A time range filter for --last, --since, --until.
+struct TimeFilter {
+    since: Option<chrono::DateTime<chrono::Utc>>,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl TimeFilter {
+    fn matches(&self, record: &logmole_core::LogRecord<'_>) -> bool {
+        let ts = match record.timestamp {
+            Some(ts) => ts,
+            None => return true, // Records without timestamps pass through
+        };
+        if let Some(since) = self.since
+            && ts < since
+        {
+            return false;
+        }
+        if let Some(until) = self.until
+            && ts > until
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn parse_time_filter(cli: &Cli) -> Result<Option<TimeFilter>> {
+    let now = chrono::Utc::now();
+
+    if let Some(last) = &cli.last {
+        let duration = parse_duration_str(last)?;
+        return Ok(Some(TimeFilter {
+            since: Some(now - duration),
+            until: None,
+        }));
+    }
+
+    let since = cli.since.as_deref().map(parse_datetime).transpose()?;
+    let until = cli.until.as_deref().map(parse_datetime).transpose()?;
+
+    if since.is_some() || until.is_some() {
+        Ok(Some(TimeFilter { since, until }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_duration_str(s: &str) -> Result<chrono::Duration> {
+    let tokens = logmole_core::query::lexer::tokenize(s)
+        .map_err(|e| anyhow::anyhow!("invalid duration: {e}"))?;
+    match tokens.first().map(|t| &t.token) {
+        Some(logmole_core::query::lexer::Token::DurationLit(ms)) => {
+            Ok(chrono::Duration::milliseconds(*ms))
+        }
+        _ => anyhow::bail!("invalid duration: {s}. Expected format: 1h, 30m, 2d, 1h30m, 500ms"),
+    }
+}
+
+fn parse_datetime(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+    // Try ISO 8601 / RFC 3339
+    if let Ok(dt) = s.parse::<chrono::DateTime<chrono::Utc>>() {
+        return Ok(dt);
+    }
+    // Try common formats
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Ok(dt.and_utc());
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M") {
+        return Ok(dt.and_utc());
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Ok(d.and_hms_opt(0, 0, 0).expect("valid midnight").and_utc());
+    }
+    anyhow::bail!(
+        "invalid datetime: {s}. Expected: ISO 8601, 'YYYY-MM-DD HH:MM:SS', or 'YYYY-MM-DD'"
+    )
+}
+
+/// Parameters for processing a single input source.
+struct ProcessContext<'a> {
+    registry: &'a ParserRegistry,
+    forced_format: Option<Format>,
+    out_format: &'a OutputFormat,
+    query_filter: Option<&'a logmole_core::query::QueryFilter>,
+    time_filter: Option<&'a TimeFilter>,
+}
+
 fn process_source<W: Write>(
     cli: &Cli,
     source: &input::InputSource,
-    registry: &ParserRegistry,
-    forced_format: Option<Format>,
-    out_format: &OutputFormat,
+    ctx: &ProcessContext<'_>,
     out: &mut W,
 ) -> Result<bool> {
     let start = std::time::Instant::now();
@@ -207,13 +309,13 @@ fn process_source<W: Write>(
     let total_lines = lines.len() as u64;
 
     // Detect format
-    let format = forced_format.unwrap_or_else(|| {
+    let format = ctx.forced_format.unwrap_or_else(|| {
         let sample: Vec<&str> = lines
             .iter()
             .take(logmole_core::detect::SAMPLE_SIZE)
             .copied()
             .collect();
-        registry.detect(&sample)
+        ctx.registry.detect(&sample)
     });
 
     if format == Format::PlainText && !cli.quiet {
@@ -249,16 +351,28 @@ fn process_source<W: Write>(
         }
 
         // Parse
-        match registry.parse_line(line, format, line_number) {
+        match ctx.registry.parse_line(line, format, line_number) {
             Ok(record) => {
                 parsed_count += 1;
 
-                // TODO: Apply query filter (--where) — Week 3
-                // TODO: Apply time filter (--last, --since, --until) — Week 3
+                // Apply time filter
+                if let Some(tf) = ctx.time_filter
+                    && !tf.matches(&record)
+                {
+                    continue;
+                }
+
+                // Apply query filter
+                if let Some(qf) = ctx.query_filter
+                    && !qf(&record)
+                {
+                    continue;
+                }
+
                 // TODO: Feed to anomaly detection — Week 4
 
                 // Output
-                match out_format {
+                match ctx.out_format {
                     OutputFormat::Human => output::write_human(out, &record)?,
                     OutputFormat::Json => output::write_json(out, &record)?,
                     OutputFormat::Csv => output::write_csv(out, &record)?,
