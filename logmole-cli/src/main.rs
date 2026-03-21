@@ -1,8 +1,19 @@
 //! logmole CLI entry point.
 
+mod config;
+mod input;
+mod output;
+
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
-use std::path::PathBuf;
+use tracing::{debug, warn};
+
+use logmole_core::ParserRegistry;
+use logmole_core::record::Format;
 
 /// Fast, format-agnostic CLI log analyzer with built-in anomaly detection.
 #[derive(Parser, Debug)]
@@ -75,26 +86,219 @@ pub enum OutputFormat {
     Csv,
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    // Initialize tracing based on verbosity
-    let filter = match cli.verbose {
-        0 => "warn",
-        1 => "info",
-        2 => "debug",
-        _ => "trace",
-    };
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
+    // Initialize tracing (to stderr, not stdout)
+    if !cli.quiet {
+        let filter = match cli.verbose {
+            0 => "warn",
+            1 => "info",
+            2 => "debug",
+            _ => "trace",
+        };
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(io::stderr)
+            .init();
+    }
 
-    tracing::debug!(?cli, "parsed arguments");
+    debug!(?cli, "parsed arguments");
 
+    match run(&cli) {
+        Ok(exit_code) => exit_code,
+        Err(e) => {
+            // Handle broken pipe gracefully
+            if let Some(io_err) = e.downcast_ref::<io::Error>()
+                && io_err.kind() == io::ErrorKind::BrokenPipe
+            {
+                return ExitCode::SUCCESS;
+            }
+            eprintln!("logmole: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<ExitCode> {
     if cli.files.is_empty() {
         anyhow::bail!("no input files specified. Use `-` for stdin.");
     }
 
-    todo!("Implement main processing pipeline")
+    // Load config
+    let _config = config::load_config(cli.config.as_deref())?;
+
+    // Resolve format override
+    let forced_format = cli
+        .input_format
+        .as_deref()
+        .map(|s| {
+            s.parse::<Format>()
+                .map_err(|e| anyhow::anyhow!("invalid format: {e}"))
+        })
+        .transpose()?;
+
+    // Determine output format
+    let out_format = cli.output_format.clone().unwrap_or_else(|| {
+        if io::stdout().is_terminal() {
+            OutputFormat::Human
+        } else {
+            OutputFormat::Json
+        }
+    });
+
+    // Resolve input sources
+    let inputs = input::resolve_inputs(&cli.files)?;
+
+    if inputs.is_empty() {
+        anyhow::bail!("no input files resolved");
+    }
+
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    // Write CSV header once
+    if matches!(out_format, OutputFormat::Csv) {
+        output::write_csv_header(&mut out)?;
+    }
+
+    let registry = ParserRegistry::new();
+    let mut any_success = false;
+
+    for source in &inputs {
+        match process_source(cli, source, &registry, forced_format, &out_format, &mut out) {
+            Ok(true) => any_success = true,
+            Ok(false) => {} // No matches in this file
+            Err(e) => {
+                warn!(file = source.name(), error = %e, "failed to process");
+                eprintln!("logmole: {}: {e}", source.name());
+            }
+        }
+    }
+
+    out.flush()?;
+
+    if cli.r#where.is_some() && !any_success {
+        return Ok(ExitCode::from(1)); // No matches found
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn process_source<W: Write>(
+    cli: &Cli,
+    source: &input::InputSource,
+    registry: &ParserRegistry,
+    forced_format: Option<Format>,
+    out_format: &OutputFormat,
+    out: &mut W,
+) -> Result<bool> {
+    let start = std::time::Instant::now();
+
+    if source.is_empty() {
+        if !cli.quiet {
+            eprintln!("logmole: empty file: {}", source.name());
+        }
+        return Ok(false);
+    }
+
+    let content = source.as_str_lossy();
+    let lines: Vec<&str> = content.lines().collect();
+    let total_lines = lines.len() as u64;
+
+    // Detect format
+    let format = forced_format.unwrap_or_else(|| {
+        let sample: Vec<&str> = lines
+            .iter()
+            .take(logmole_core::detect::SAMPLE_SIZE)
+            .copied()
+            .collect();
+        registry.detect(&sample)
+    });
+
+    if format == Format::PlainText && !cli.quiet {
+        warn!(
+            file = source.name(),
+            "format detection failed — no structured parser matched. Falling back to plain text."
+        );
+    }
+
+    debug!(
+        file = source.name(),
+        format = format.as_str(),
+        lines = total_lines,
+        "processing"
+    );
+
+    let mut parsed_count = 0u64;
+    let mut failed_count = 0u64;
+    let mut matched = false;
+
+    let limit = if cli.limit > 0 {
+        cli.limit as usize
+    } else {
+        usize::MAX
+    };
+
+    for (i, line) in lines.iter().enumerate().take(limit) {
+        let line_number = i as u64 + 1;
+
+        // Skip empty lines
+        if line.trim().is_empty() {
+            continue;
+        }
+
+        // Parse
+        match registry.parse_line(line, format, line_number) {
+            Ok(record) => {
+                parsed_count += 1;
+
+                // TODO: Apply query filter (--where) — Week 3
+                // TODO: Apply time filter (--last, --since, --until) — Week 3
+                // TODO: Feed to anomaly detection — Week 4
+
+                // Output
+                match out_format {
+                    OutputFormat::Human => output::write_human(out, &record)?,
+                    OutputFormat::Json => output::write_json(out, &record)?,
+                    OutputFormat::Csv => output::write_csv(out, &record)?,
+                }
+
+                matched = true;
+            }
+            Err(e) => {
+                failed_count += 1;
+                if cli.verbose >= 2 {
+                    output::write_parse_error(out, line_number, &e)?;
+                }
+            }
+        }
+    }
+
+    // Print summary if requested
+    if cli.summary && !cli.quiet {
+        let stats = output::ProcessingStats {
+            file_name: source.name().to_string(),
+            file_size: source.len(),
+            total_lines,
+            parsed_lines: parsed_count,
+            failed_lines: failed_count,
+            format,
+            elapsed: start.elapsed(),
+        };
+        // Summary goes to stderr so it doesn't pollute piped output
+        output::write_summary(&mut io::stderr(), &stats)?;
+    }
+
+    if failed_count > 0 && !cli.quiet {
+        eprintln!(
+            "logmole: {}: {} of {} lines failed to parse ({:.1}%)",
+            source.name(),
+            failed_count,
+            total_lines,
+            failed_count as f64 / total_lines as f64 * 100.0
+        );
+    }
+
+    Ok(matched)
 }
