@@ -40,17 +40,18 @@ pub struct ParserRegistry {
 
 impl ParserRegistry {
     /// Create a registry with all built-in parsers.
+    /// Create a registry with all built-in parsers.
+    /// Order matters for detection priority: more specific formats first.
     pub fn new() -> Self {
         Self {
             parsers: vec![
                 Box::new(json::JsonParser),
                 Box::new(logfmt::LogfmtParser),
-                // Remaining parsers will be added in week 2:
-                // Box::new(syslog::Syslog5424Parser),
-                // Box::new(syslog::Syslog3164Parser),
-                // Box::new(nginx::NginxCombinedParser),
-                // Box::new(nginx::NginxErrorParser),
-                // Box::new(apache::ApacheCombinedParser),
+                Box::new(syslog::Syslog5424Parser),
+                Box::new(syslog::Syslog3164Parser),
+                Box::new(nginx::NginxCombinedParser),
+                Box::new(nginx::NginxErrorParser),
+                Box::new(apache::ApacheCombinedParser),
             ],
         }
     }
