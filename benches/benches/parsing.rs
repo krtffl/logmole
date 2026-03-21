@@ -1,6 +1,6 @@
 //! Parser throughput benchmarks.
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 
 fn bench_json_parsing(c: &mut Criterion) {
     let _input = r#"{"timestamp":"2026-03-20T10:00:00Z","level":"info","message":"request completed","status":200,"latency_ms":42}"#;
