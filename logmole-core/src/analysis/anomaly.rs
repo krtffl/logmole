@@ -235,41 +235,50 @@ impl AnomalyDetector {
     }
 }
 
-/// Rolling statistics for z-score computation.
+/// Rolling statistics for z-score computation using Welford's online algorithm.
+/// O(1) per push and per z-score query — no stored values, constant memory.
 struct RollingStats {
-    values: Vec<f64>,
+    count: u64,
+    mean: f64,
+    m2: f64,
 }
 
 impl RollingStats {
     fn new() -> Self {
-        Self { values: Vec::new() }
+        Self {
+            count: 0,
+            mean: 0.0,
+            m2: 0.0,
+        }
     }
 
     fn push(&mut self, value: f64) {
-        self.values.push(value);
+        self.count += 1;
+        let delta = value - self.mean;
+        self.mean += delta / self.count as f64;
+        let delta2 = value - self.mean;
+        self.m2 += delta * delta2;
     }
 
     /// Compute z-score of a value against the collected baseline.
     fn z_score(&self, value: f64) -> Option<f64> {
-        if self.values.len() < 2 {
+        if self.count < 2 {
             return None;
         }
 
-        let n = self.values.len() as f64;
-        let mean = self.values.iter().sum::<f64>() / n;
-        let variance = self.values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+        let variance = self.m2 / self.count as f64;
         let stddev = variance.sqrt();
 
         if stddev < 1e-10 {
             // All baseline values nearly identical.
             // Any meaningful deviation is anomalous.
-            if (value - mean).abs() > 1e-10 {
-                return Some((value - mean).signum() * 10.0);
+            if (value - self.mean).abs() > 1e-10 {
+                return Some((value - self.mean).signum() * 10.0);
             }
             return Some(0.0);
         }
 
-        Some((value - mean) / stddev)
+        Some((value - self.mean) / stddev)
     }
 }
 
