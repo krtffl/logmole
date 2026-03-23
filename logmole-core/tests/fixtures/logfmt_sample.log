@@ -1,0 +1,10 @@
+ts=2026-03-20T14:00:00Z level=info msg="Server started" port=8080
+ts=2026-03-20T14:00:01Z level=info msg="Database connected" host=localhost latency=12
+ts=2026-03-20T14:00:05Z level=debug msg="Health check passed"
+ts=2026-03-20T14:00:10Z level=info msg="Request handled" method=GET path=/api/users status=200 latency=45
+ts=2026-03-20T14:00:15Z level=warn msg="Slow query" query="SELECT * FROM logs" duration=2500
+ts=2026-03-20T14:00:20Z level=error msg="Connection refused" host=redis.local port=6379
+ts=2026-03-20T14:00:25Z level=info msg="Request handled" method=POST path=/api/auth status=200 latency=120
+ts=2026-03-20T14:00:30Z level=error msg="Timeout exceeded" service=payments latency=5000
+ts=2026-03-20T14:00:35Z level=info msg="Cron completed" job=cleanup duration=340
+ts=2026-03-20T14:00:40Z level=info msg="Shutdown initiated" reason=SIGTERM

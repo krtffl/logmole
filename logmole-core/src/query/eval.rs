@@ -1,10 +1,26 @@
 //! Expression evaluator: applies a parsed query AST against a LogRecord.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use regex::Regex;
 
 use crate::record::{LogRecord, Value};
 
 use super::ast::{Comparison, Expr, FieldRef, LiteralValue, Operator};
+
+/// Thread-safe cache for compiled regex patterns.
+/// Avoids recompiling the same regex on every line evaluation.
+static REGEX_CACHE: std::sync::LazyLock<Mutex<HashMap<String, Option<Regex>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn get_cached_regex(pattern: &str) -> Option<Regex> {
+    let mut cache = REGEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(pattern.to_owned())
+        .or_insert_with(|| Regex::new(pattern).ok())
+        .clone()
+}
 
 /// Evaluate a query expression against a log record.
 /// Returns `true` if the record matches the query.
@@ -178,7 +194,7 @@ fn evaluate_matches(field: &ResolvedValue<'_>, literal: &LiteralValue) -> bool {
         None => return false,
     };
     match literal {
-        LiteralValue::String(pattern) => Regex::new(pattern)
+        LiteralValue::String(pattern) => get_cached_regex(pattern)
             .map(|re| re.is_match(haystack))
             .unwrap_or(false),
         _ => false,

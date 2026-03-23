@@ -1,0 +1,10 @@
+Mar 20 14:00:00 webserver01 nginx[1234]: 192.168.1.1 requested /index.html
+Mar 20 14:00:01 webserver01 sshd[5678]: Accepted publickey for admin from 10.0.0.1
+Mar 20 14:00:05 dbserver01 postgres[9012]: LOG: checkpoint starting: time
+Mar 20 14:00:10 webserver01 nginx[1234]: upstream timed out connecting to 10.0.0.5:5432
+Mar 20 14:00:15 appserver01 myapp[3456]: Starting background job processor
+Mar 20 14:00:20 dbserver01 postgres[9012]: ERROR: relation "missing_table" does not exist
+Mar 20 14:00:25 webserver01 kernel: [UFW BLOCK] IN=eth0 SRC=203.0.113.1 DST=192.168.1.1
+Mar 20 14:00:30 appserver01 myapp[3456]: Processed 1500 records in 2.3s
+Mar 20 14:00:35 webserver01 sshd[5678]: Failed password for root from 203.0.113.50
+Mar 20 14:00:40 dbserver01 postgres[9012]: LOG: checkpoint complete
